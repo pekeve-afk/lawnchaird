@@ -102,15 +102,22 @@ object ShortcutEdits {
         text.setPaddingRelative(text.paddingStart, text.paddingTop, size, text.paddingBottom)
 
         var startY = 0f
+        var ready = false
+        val arm = Runnable {
+            ready = true
+            handle.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            row.requestDisallowInterceptTouchEvent(true)
+            lift(row, true)
+        }
         handle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     startY = event.rawY
-                    row.requestDisallowInterceptTouchEvent(true)
-                    lift(row, true)
+                    ready = false
+                    handle.postDelayed(arm, android.view.ViewConfiguration.getLongPressTimeout().toLong())
                 }
 
-                MotionEvent.ACTION_MOVE -> {
+                MotionEvent.ACTION_MOVE -> if (ready) {
                     // Stops at the first and last rows so it can't leave the popup.
                     val tops = deepRows(row.parent as ViewGroup).map { it.top }
                     row.translationY = (event.rawY - startY).coerceIn(
@@ -118,10 +125,15 @@ object ShortcutEdits {
                         ((tops.maxOrNull() ?: row.top) - row.top).toFloat(),
                     )
                     makeRoom(row)
+                } else if (kotlin.math.abs(event.rawY - startY) > 8 * dp) {
+                    handle.removeCallbacks(arm)
                 }
 
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                    drop(row, info.`package`, info.userHandle)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    handle.removeCallbacks(arm)
+                    if (ready) drop(row, info.`package`, info.userHandle)
+                    ready = false
+                }
             }
             true
         }
@@ -296,8 +308,14 @@ object ShortcutEdits {
         val shown = list.filterNot {
             isHidden(c, it) || prefs(c).getBoolean(offKey(it.`package`, it.userHandle), false)
         }
-        if (shown.none { position(c, it) != Int.MAX_VALUE }) return shown
-        return ordered(c, shown.sortedBy { it.rank }).take(SLOTS)
+        val custom = shown.any { position(c, it) != Int.MAX_VALUE }
+        val sorted = if (custom) ordered(c, shown.sortedBy { it.rank }) else shown
+        val (extra, own) = sorted.partition { isHomeScreenOnly(it) }
+        if (!custom && extra.isEmpty()) return shown
+        // The app's own shortcuts take the slots first; home screen ones only fill what is left.
+        val defaults = if (custom) own.take(SLOTS) else own
+        val keep = defaults + extra.take((SLOTS - defaults.size).coerceAtLeast(0))
+        return if (custom) ordered(c, keep) else keep
     }
 
     /** Applies the user's order. */
