@@ -182,7 +182,9 @@ class LawnchairBackup(
                 PREFS_FILE_NAME to prefsFile(context),
                 PREFS_DB_FILE_NAME to prefsDbFile(context),
                 PREFS_DATASTORE_FILE_NAME to prefsDataStoreFile(context),
-            )
+            ) + listOf("shortcut_edits", "app_menu_items", "smartspace_widgets").associate {
+                "$it.xml" to File(context.cacheDir.parent, "shared_prefs/$it.xml")
+            }
         }
 
         /**
