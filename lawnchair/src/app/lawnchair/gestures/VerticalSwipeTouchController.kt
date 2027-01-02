@@ -124,7 +124,7 @@ class VerticalSwipeTouchController(
     }
 
     override fun onDrag(displacement: PointF, motionEvent: MotionEvent): Boolean {
-        if (triggered) return true
+        if (triggered || AbstractFloatingView.getTopOpenView(launcher) != null) return true
         val velocity = computeVelocity(displacement.y - currentDisplacement, motionEvent.eventTime)
         if (velocity.absoluteValue > TRIGGER_VELOCITY) {
             triggered = true

@@ -197,7 +197,7 @@ public class StatusBarTouchController implements TouchController {
             // Currently input dispatcher will not do touch transfer if there are more than
             // one touch pointer. Hence, even if slope passed, only set the slippery flag
             // when there is single touch event. (context: InputDispatcher.cpp line 1445)
-            if (dy > mTouchSlop && dy > Math.abs(dx) && ev.getPointerCount() == 1) {
+            if (dy > mTouchSlop && dy > Math.abs(dx) && ev.getPointerCount() == 1 && !isPopupOpen()) {
                 if (Utilities.ATLEAST_CINNAMON_BUN) {
                     // LC-Note: Android 17 (API 37) forwards the full touch stream instead of using FLAG_SLIPPERY.
                     if (!mEventDispatcher.hasConsumer()) {
@@ -265,7 +265,15 @@ public class StatusBarTouchController implements TouchController {
         w.setAttributes(wlp);
     }
 
+    private boolean isPopupOpen() {
+        return mLauncher instanceof Launcher launcher && AbstractFloatingView.getTopOpenViewWithType(
+                launcher, AbstractFloatingView.TYPE_ACTION_POPUP) != null;
+    }
+
     private boolean canInterceptTouch(MotionEvent ev) {
+        if (isPopupOpen()) {
+            return false;
+        }
         // Lawnchair: Icon Swipe Gestures (For vertical down gestures)
         if (mLauncher instanceof Launcher launcher) {
             if (launcher.getWorkspace() != null && launcher.getDragLayer() != null) {

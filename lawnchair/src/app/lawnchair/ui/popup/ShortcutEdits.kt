@@ -114,6 +114,7 @@ object ShortcutEdits {
                 MotionEvent.ACTION_DOWN -> {
                     startY = event.rawY
                     ready = false
+                    row.parent.requestDisallowInterceptTouchEvent(true)
                     handle.postDelayed(arm, android.view.ViewConfiguration.getLongPressTimeout().toLong())
                 }
 
