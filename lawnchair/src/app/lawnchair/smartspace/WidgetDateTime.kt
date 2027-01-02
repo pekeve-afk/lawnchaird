@@ -17,8 +17,7 @@ object WidgetDateTime {
         .firstOrNull()
         ?.appWidgetId
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences("smartspace_widgets", Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.getSharedPreferences("smartspace_widgets", Context.MODE_PRIVATE)
 
     /** Copies the main settings the first time, then keeps the widget's own values. */
     fun resolve(context: Context, id: Int, global: DateTimeOptions): DateTimeOptions {
