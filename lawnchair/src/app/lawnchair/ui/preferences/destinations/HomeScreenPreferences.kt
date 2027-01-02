@@ -229,6 +229,10 @@ fun HomeScreenPreferences(
         }
         val homeScreenLabelsAdapter = prefs2.showIconLabelsOnHomeScreen.getAdapter()
         PreferenceGroup(heading = stringResource(id = R.string.icons)) {
+            SwitchPreference(
+                adapter = app.lawnchair.preferences.preferenceManager().twoLineHomeLabels.getAdapter(),
+                label = "Multiple line labels",
+            )
             SliderPreference(
                 label = stringResource(id = R.string.icon_sizes),
                 adapter = prefs2.homeIconSizeFactor.getAdapter(),

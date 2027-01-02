@@ -86,6 +86,7 @@ class PreferenceManager @Inject constructor(
     val wrapAdaptiveIcons = BoolPref("prefs_wrapAdaptive", true)
     val makeAdaptiveIcons = BoolPref("prefs_makeAdaptive", false, reloadIcons)
     val coloredBackgrounds = BoolPref("prefs_coloredBackgrounds", true, reloadIcons)
+    val twoLineHomeLabels = BoolPref("prefs_twoLineHomeLabels", false, reloadIcons)
     val replaceWhiteBackgrounds = BoolPref("prefs_replaceWhite", false, reloadIcons)
     val transparentIconBackground = BoolPref("prefs_transparentIconBackground", false)
     val shadowBGIcons = BoolPref("pref_shadowBGIcons", true)

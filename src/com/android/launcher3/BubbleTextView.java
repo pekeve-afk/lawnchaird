@@ -601,8 +601,17 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
             return mDeviceProfile.inv.enableTwoLinesInAllApps;
         }
 
+        if (useTwoLineHomeLabels()) {
+            return true;
+        }
+
         // Otherwise, show two lines if the cell declares it can fit two line label.
         return getCellSpecMaxTextLineCount() == 2;
+    }
+
+    private boolean useTwoLineHomeLabels() {
+        return (mDisplay == DISPLAY_WORKSPACE || mDisplay == DISPLAY_FOLDER)
+                && PreferenceManager.getInstance(getContext()).getTwoLineHomeLabels().get();
     }
 
     /**
@@ -1082,7 +1091,8 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         if (mCenterVertically) {
             Paint.FontMetrics fm = getPaint().getFontMetrics();
             int cellHeightPx = mIconSize + getCompoundDrawablePadding() +
-                    (int) Math.ceil(fm.bottom - fm.top) * getCellSpecMaxTextLineCount();
+                    (int) Math.ceil(fm.bottom - fm.top)
+                    * Math.max(getCellSpecMaxTextLineCount(), useTwoLineHomeLabels() ? 2 : 1);
             setPadding(getPaddingLeft(), (height - cellHeightPx) / 2, getPaddingRight(),
                     getPaddingBottom());
         }
@@ -1099,8 +1109,8 @@ public class BubbleTextView extends TextView implements ItemInfoUpdateReceiver,
         // Only apply two line for all_apps and device search only if necessary.
         if (shouldUseTwoLine() && (mLastOriginalText != null)) {
             int allowedVerticalSpace = height - getPaddingTop() - getPaddingBottom()
-                    - mDeviceProfile.getAllAppsProfile().getIconSizePx()
-                    - mDeviceProfile.getAllAppsProfile().getIconDrawablePaddingPx();
+                    - mIconSize
+                    - getCompoundDrawablePadding();
             CharSequence modifiedString = modifyTitleToSupportMultiLine(
                     MeasureSpec.getSize(widthMeasureSpec) - getCompoundPaddingLeft()
                             - getCompoundPaddingRight(),
