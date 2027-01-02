@@ -106,13 +106,14 @@ object LegacyIconWrapper {
 
     /** Launcher3's IconNormalizer: compares the area of the icon's convex outline to its canvas. */
     private fun normalizerScale(bitmap: Bitmap): Float {
+        val pixels = readPixels(bitmap)
         val left = mutableListOf<Pair<Float, Float>>()
         val right = mutableListOf<Pair<Float, Float>>()
         for (y in 0 until bitmap.height) {
             var first = -1
             var last = -1
             for (x in 0 until bitmap.width) {
-                if (Color.alpha(bitmap.getPixel(x, y)) > 40) {
+                if (Color.alpha(pixels[y * bitmap.width + x]) > 40) {
                     if (first < 0) first = x
                     last = x + 1
                 }
@@ -201,11 +202,16 @@ object LegacyIconWrapper {
         return Color.rgb(mix(Color.red(color)), mix(Color.green(color)), mix(Color.blue(color)))
     }
 
+    private fun readPixels(bitmap: Bitmap) = IntArray(bitmap.width * bitmap.height).also {
+        bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+    }
+
     private fun trim(bitmap: Bitmap): Bitmap {
+        val pixels = readPixels(bitmap)
         val bounds = Rect(bitmap.width, bitmap.height, 0, 0)
         for (y in 0 until bitmap.height) {
             for (x in 0 until bitmap.width) {
-                if (Color.alpha(bitmap.getPixel(x, y)) > 40) bounds.union(x, y, x + 1, y + 1)
+                if (Color.alpha(pixels[y * bitmap.width + x]) > 40) bounds.union(x, y, x + 1, y + 1)
             }
         }
         if (bounds.left >= bounds.right || bounds.top >= bounds.bottom) return bitmap
