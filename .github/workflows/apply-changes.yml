@@ -1,0 +1,187 @@
+name: Apply changes
+
+on:
+  push:
+    branches: [Shortcut-edit]
+    paths: [.github/workflows/apply-changes.yml]
+
+permissions: {}
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Commit changes one by one
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 - <<'PY'
+          import base64, pathlib, subprocess
+
+          R = pathlib.Path("lawnchair/src/app/lawnchair")
+          edits = R / "ui/popup/ShortcutEdits.kt"
+          swipe = R / "gestures/VerticalSwipeTouchController.kt"
+          status = pathlib.Path("quickstep/src/com/android/launcher3/uioverrides/touchcontrollers/StatusBarTouchController.java")
+          wrapper = R / "icons/LegacyIconWrapper.kt"
+
+          def swap(path, old, new, count=1):
+              text = path.read_text()
+              if new and new in text:
+                  return
+              if text.count(old) != count:
+                  raise SystemExit(f"{path}: expected {count} of {old!r}, found {text.count(old)}")
+              path.write_text(text.replace(old, new))
+
+          def commit(message, *paths):
+              subprocess.run(["git", "add", *map(str, paths)], check=True)
+              if subprocess.run(["git", "diff", "--cached", "--quiet"]).returncode:
+                  subprocess.run(["git", "commit", "-m", message], check=True)
+
+          # 1. No notification swipe while a popup is open
+          swap(status, "            if (dy > mTouchSlop && dy > Math.abs(dx) && ev.getPointerCount() == 1) {\n",
+               "            if (dy > mTouchSlop && dy > Math.abs(dx) && ev.getPointerCount() == 1 && !isPopupOpen()) {\n")
+          swap(status, "    private boolean canInterceptTouch(MotionEvent ev) {\n",
+               "    private boolean isPopupOpen() {\n"
+               "        return mLauncher instanceof Launcher launcher && AbstractFloatingView.getTopOpenViewWithType(\n"
+               "                launcher, AbstractFloatingView.TYPE_ACTION_POPUP) != null;\n"
+               "    }\n\n"
+               "    private boolean canInterceptTouch(MotionEvent ev) {\n"
+               "        if (isPopupOpen()) {\n"
+               "            return false;\n"
+               "        }\n")
+          swap(swipe, "        if (triggered) return true\n",
+               "        if (triggered || AbstractFloatingView.getTopOpenView(launcher) != null) return true\n")
+          swap(edits, "                    startY = event.rawY\n                    ready = false\n",
+               "                    startY = event.rawY\n                    ready = false\n"
+               "                    row.parent.requestDisallowInterceptTouchEvent(true)\n")
+          commit("Block swipe gestures while the popup is open", status, swipe, edits)
+
+          # 2. Reordering: steady animation, and corner shapes follow the slot without moving backgrounds
+          swap(edits, "            ready = true\n",
+               "            ready = true\n            rememberShapes(row.parent as ViewGroup)\n")
+          swap(edits, "    /** Slides the other rows aside",
+               "    private val shifts = mutableMapOf<View, Float>()\n"
+               "    private var shapes = emptyList<FloatArray?>()\n\n"
+               "    private fun rememberShapes(group: ViewGroup) {\n"
+               "        shifts.clear()\n"
+               "        shapes = deepRows(group).map { row ->\n"
+               "            val background = row.background as? GradientDrawable\n"
+               "            runCatching { background?.cornerRadii?.copyOf() }.getOrNull()\n"
+               "        }\n"
+               "    }\n\n"
+               "    /** Gives each row the corners of the slot it is shown in. */\n"
+               "    private fun applyShapes(rows: List<DeepShortcutView>) {\n"
+               "        rows.forEachIndexed { i, row ->\n"
+               "            val radii = shapes.getOrNull(i) ?: return@forEachIndexed\n"
+               "            (row.background?.mutate() as? GradientDrawable)?.cornerRadii = radii\n"
+               "        }\n"
+               "    }\n\n"
+               "    /** Slides the other rows aside")
+          swap(edits, "        val to = slotFor(rows, row)\n        rows.forEachIndexed",
+               "        val to = slotFor(rows, row)\n"
+               "        applyShapes(rows.toMutableList().apply { add(to.coerceIn(0, rows.lastIndex), removeAt(from)) })\n"
+               "        rows.forEachIndexed")
+          swap(edits, "            other.animate().translationY(shift.toFloat()).setDuration(220)\n",
+               "            // Restarting the animation on every movement would keep the row from arriving.\n"
+               "            if (shifts.put(other, shift.toFloat()) == shift.toFloat()) return@forEachIndexed\n"
+               "            other.animate().translationY(shift.toFloat()).setDuration(220)\n")
+          swap(edits, "        if (to == from) return settle(row, left - row.top)\n",
+               "        if (to == from) {\n            applyShapes(rows)\n            return settle(row, left - row.top)\n        }\n")
+          text = edits.read_text()
+          if "backgrounds[i]" in text:
+              for old in ("        val backgrounds = rows.map { it.background }\n",
+                          "        rows.forEach { it.background = null }\n",
+                          "            view.background = backgrounds[i]\n"):
+                  if text.count(old) != 1:
+                      raise SystemExit(f"{edits}: expected one {old!r}")
+                  text = text.replace(old, "")
+              edits.write_text(text)
+          swap(edits, "            group.addView(view, slots[i], params[i])\n        }\n",
+               "            group.addView(view, slots[i], params[i])\n        }\n        applyShapes(moved)\n")
+          swap(edits, "import android.content.pm.ShortcutInfo\n",
+               "import android.content.pm.ShortcutInfo\nimport android.graphics.drawable.GradientDrawable\n")
+          commit("Fix popup shortcut reordering visuals", edits)
+
+          # 3. Faster icon processing: read pixels in one call instead of one at a time
+          if "fun readPixels" not in wrapper.read_text():
+              swap(wrapper, "Color.alpha(bitmap.getPixel(x, y)) > 40", "Color.alpha(pixels[y * bitmap.width + x]) > 40", 2)
+              text = wrapper.read_text()
+              for marker in ("        val bounds = Rect(", "        val left = mutableListOf<"):
+                  if text.count(marker) != 1:
+                      raise SystemExit(f"{wrapper}: missing {marker!r}")
+                  text = text.replace(marker, "        val pixels = readPixels(bitmap)\n" + marker)
+              marker = "    private fun trim("
+              text = text.replace(marker,
+                  "    private fun readPixels(bitmap: Bitmap) = IntArray(bitmap.width * bitmap.height).also {\n"
+                  "        bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)\n"
+                  "    }\n\n" + marker)
+              wrapper.write_text(text)
+          commit("Speed up old-style icon processing", wrapper)
+
+          # 4. Two-line labels on the home screen and in folders
+          bubble = pathlib.Path("src/com/android/launcher3/BubbleTextView.java")
+          prefs = R / "preferences/PreferenceManager.kt"
+          home = R / "ui/preferences/destinations/HomeScreenPreferences.kt"
+          line = '    val coloredBackgrounds = BoolPref("prefs_coloredBackgrounds", true, reloadIcons)\n'
+          swap(prefs, line, line + '    val twoLineHomeLabels = BoolPref("prefs_twoLineHomeLabels", false, reloadIcons)\n')
+          swap(bubble, "        // Otherwise, show two lines if the cell declares it can fit two line label.\n",
+               "        if (useTwoLineHomeLabels()) {\n            return true;\n        }\n\n"
+               "        // Otherwise, show two lines if the cell declares it can fit two line label.\n")
+          swap(bubble, "    /**\n     * @return The number of lines the that the cell spec",
+               "    private boolean useTwoLineHomeLabels() {\n"
+               "        return (mDisplay == DISPLAY_WORKSPACE || mDisplay == DISPLAY_FOLDER)\n"
+               "                && PreferenceManager.getInstance(getContext()).getTwoLineHomeLabels().get();\n"
+               "    }\n\n"
+               "    /**\n     * @return The number of lines the that the cell spec")
+          swap(bubble, "(int) Math.ceil(fm.bottom - fm.top) * getCellSpecMaxTextLineCount();",
+               "(int) Math.ceil(fm.bottom - fm.top)\n                    * Math.max(getCellSpecMaxTextLineCount(), useTwoLineHomeLabels() ? 2 : 1);")
+          swap(bubble, "                    - mDeviceProfile.getAllAppsProfile().getIconSizePx()\n"
+               "                    - mDeviceProfile.getAllAppsProfile().getIconDrawablePaddingPx();\n",
+               "                    - mIconSize\n                    - getCompoundDrawablePadding();\n")
+          anchor = ("        val homeScreenLabelsAdapter = prefs2.showIconLabelsOnHomeScreen.getAdapter()\n"
+                    "        PreferenceGroup(heading = stringResource(id = R.string.icons)) {\n")
+          swap(home, anchor, anchor +
+               "            SwitchPreference(\n"
+               "                adapter = app.lawnchair.preferences.preferenceManager().twoLineHomeLabels.getAdapter(),\n"
+               '                label = "Multiple line labels",\n'
+               "            )\n")
+          commit("Add multiple line labels for the home screen", prefs, bubble, home)
+
+          # 5. Each placed At a Glance widget keeps its own date and time settings
+          smart = R / "smartspace"
+          own = smart / "WidgetDateTime.kt"
+          own.write_bytes(base64.b64decode("cGFja2FnZSBhcHAubGF3bmNoYWlyLnNtYXJ0c3BhY2UKCmltcG9ydCBhbmRyb2lkLmFwcC5BbGVydERpYWxvZwppbXBvcnQgYW5kcm9pZC5hcHB3aWRnZXQuQXBwV2lkZ2V0SG9zdFZpZXcKaW1wb3J0IGFuZHJvaWQuY29udGVudC5Db250ZXh0CmltcG9ydCBhbmRyb2lkLnZpZXcuVmlldwppbXBvcnQgYXBwLmxhd25jaGFpci5zbWFydHNwYWNlLm1vZGVsLlNtYXJ0c3BhY2VUaW1lRm9ybWF0CmltcG9ydCBrb3RsaW54LmNvcm91dGluZXMuZmxvdy5NdXRhYmxlU3RhdGVGbG93CgovKiogRGF0ZSBhbmQgdGltZSBjaG9pY2VzIHRoYXQgYmVsb25nIHRvIG9uZSBwbGFjZWQgQXQgYSBHbGFuY2Ugd2lkZ2V0LiAqLwpvYmplY3QgV2lkZ2V0RGF0ZVRpbWUgewogICAgLyoqIENoYW5nZXMgd2hlbiBhIHdpZGdldCdzIGNob2ljZXMgYXJlIGVkaXRlZCwgc28gaXRzIHZpZXdzIHJlZHJhdy4gKi8KICAgIHZhbCByZXZpc2lvbiA9IE11dGFibGVTdGF0ZUZsb3coMCkKCiAgICBmdW4gd2lkZ2V0SWQodmlldzogVmlldyk6IEludD8gPSBnZW5lcmF0ZVNlcXVlbmNlKHZpZXcucGFyZW50KSB7IGl0LnBhcmVudCB9CiAgICAgICAgLmZpbHRlcklzSW5zdGFuY2U8QXBwV2lkZ2V0SG9zdFZpZXc+KCkKICAgICAgICAuZmlyc3RPck51bGwoKQogICAgICAgID8uYXBwV2lkZ2V0SWQKCiAgICBwcml2YXRlIGZ1biBwcmVmcyhjb250ZXh0OiBDb250ZXh0KSA9CiAgICAgICAgY29udGV4dC5nZXRTaGFyZWRQcmVmZXJlbmNlcygic21hcnRzcGFjZV93aWRnZXRzIiwgQ29udGV4dC5NT0RFX1BSSVZBVEUpCgogICAgLyoqIENvcGllcyB0aGUgbWFpbiBzZXR0aW5ncyB0aGUgZmlyc3QgdGltZSwgdGhlbiBrZWVwcyB0aGUgd2lkZ2V0J3Mgb3duIHZhbHVlcy4gKi8KICAgIGZ1biByZXNvbHZlKGNvbnRleHQ6IENvbnRleHQsIGlkOiBJbnQsIGdsb2JhbDogRGF0ZVRpbWVPcHRpb25zKTogRGF0ZVRpbWVPcHRpb25zIHsKICAgICAgICB2YWwgc2F2ZWQgPSBwcmVmcyhjb250ZXh0KQogICAgICAgIGlmICghc2F2ZWQuY29udGFpbnMoIiRpZDpkYXRlIikpIHsKICAgICAgICAgICAgdmFsIHR3ZW50eUZvdXIgPSBnbG9iYWwudGltZUZvcm1hdCBpcyBTbWFydHNwYWNlVGltZUZvcm1hdC5Ud2VudHlGb3VySG91ckZvcm1hdCB8fAogICAgICAgICAgICAgICAgZ2xvYmFsLnRpbWVGb3JtYXQgaXMgU21hcnRzcGFjZVRpbWVGb3JtYXQuRm9sbG93U3lzdGVtICYmCiAgICAgICAgICAgICAgICBhbmRyb2lkLnRleHQuZm9ybWF0LkRhdGVGb3JtYXQuaXMyNEhvdXJGb3JtYXQoY29udGV4dCkKICAgICAgICAgICAgc2F2ZWQuZWRpdCgpCiAgICAgICAgICAgICAgICAucHV0Qm9vbGVhbigiJGlkOmRhdGUiLCBnbG9iYWwuc2hvd0RhdGUpCiAgICAgICAgICAgICAgICAucHV0Qm9vbGVhbigiJGlkOnRpbWUiLCBnbG9iYWwuc2hvd1RpbWUpCiAgICAgICAgICAgICAgICAucHV0Qm9vbGVhbigiJGlkOjI0aCIsIHR3ZW50eUZvdXIpCiAgICAgICAgICAgICAgICAuYXBwbHkoKQogICAgICAgIH0KICAgICAgICByZXR1cm4gRGF0ZVRpbWVPcHRpb25zKAogICAgICAgICAgICBzYXZlZC5nZXRCb29sZWFuKCIkaWQ6ZGF0ZSIsIHRydWUpLAogICAgICAgICAgICBzYXZlZC5nZXRCb29sZWFuKCIkaWQ6dGltZSIsIGZhbHNlKSwKICAgICAgICAgICAgaWYgKHNhdmVkLmdldEJvb2xlYW4oIiRpZDoyNGgiLCBmYWxzZSkpIHsKICAgICAgICAgICAgICAgIFNtYXJ0c3BhY2VUaW1lRm9ybWF0LlR3ZW50eUZvdXJIb3VyRm9ybWF0CiAgICAgICAgICAgIH0gZWxzZSB7CiAgICAgICAgICAgICAgICBTbWFydHNwYWNlVGltZUZvcm1hdC5Ud2VsdmVIb3VyRm9ybWF0CiAgICAgICAgICAgIH0sCiAgICAgICAgKQogICAgfQoKICAgIGZ1biBzaG93RGlhbG9nKGNvbnRleHQ6IENvbnRleHQsIGlkOiBJbnQpIHsKICAgICAgICB2YWwga2V5cyA9IGFycmF5T2YoImRhdGUiLCAidGltZSIsICIyNGgiKQogICAgICAgIHZhbCBzYXZlZCA9IHByZWZzKGNvbnRleHQpCiAgICAgICAgdmFsIGNoZWNrZWQgPSBCb29sZWFuQXJyYXkoa2V5cy5zaXplKSB7IHNhdmVkLmdldEJvb2xlYW4oIiRpZDoke2tleXNbaXRdfSIsIGZhbHNlKSB9CiAgICAgICAgQWxlcnREaWFsb2cuQnVpbGRlcihjb250ZXh0LCBhbmRyb2lkLlIuc3R5bGUuVGhlbWVfRGV2aWNlRGVmYXVsdF9EaWFsb2dfQWxlcnQpCiAgICAgICAgICAgIC5zZXRUaXRsZSgiVGhpcyB3aWRnZXQiKQogICAgICAgICAgICAuc2V0TXVsdGlDaG9pY2VJdGVtcyhhcnJheU9mKCJTaG93IGRhdGUiLCAiU2hvdyB0aW1lIiwgIjI0LWhvdXIgdGltZSIpLCBjaGVja2VkKSB7IF8sIHdoaWNoLCBvbiAtPgogICAgICAgICAgICAgICAgY2hlY2tlZFt3aGljaF0gPSBvbgogICAgICAgICAgICB9CiAgICAgICAgICAgIC5zZXROZWdhdGl2ZUJ1dHRvbihhbmRyb2lkLlIuc3RyaW5nLmNhbmNlbCwgbnVsbCkKICAgICAgICAgICAgLnNldFBvc2l0aXZlQnV0dG9uKGFuZHJvaWQuUi5zdHJpbmcub2spIHsgXywgXyAtPgogICAgICAgICAgICAgICAgdmFsIGVkaXQgPSBzYXZlZC5lZGl0KCkKICAgICAgICAgICAgICAgIGtleXMuZm9yRWFjaEluZGV4ZWQgeyBpLCBrZXkgLT4gZWRpdC5wdXRCb29sZWFuKCIkaWQ6JGtleSIsIGNoZWNrZWRbaV0pIH0KICAgICAgICAgICAgICAgIGVkaXQuYXBwbHkoKQogICAgICAgICAgICAgICAgcmV2aXNpb24udmFsdWUrKwogICAgICAgICAgICB9CiAgICAgICAgICAgIC5zaG93KCkKICAgIH0KfQo="))
+          date = smart / "IcuDateTextView.kt"
+          box = smart / "SmartspaceViewContainer.kt"
+          swap(date, "            combine(calendarFlow, optionsFlow) { calendar, options -> calendar to options }\n",
+               "            val widgetId = WidgetDateTime.widgetId(this@IcuDateTextView)\n"
+               "            val widgetFlow = combine(optionsFlow, WidgetDateTime.revision) { global, _ ->\n"
+               "                if (widgetId == null) global else WidgetDateTime.resolve(context, widgetId, global)\n"
+               "            }\n"
+               "            combine(calendarFlow, widgetFlow) { calendar, options -> calendar to options }\n")
+          swap(box, "        context.startActivity(PreferenceActivity.createIntent(context, Smartspace))\n",
+               "        val widgetId = WidgetDateTime.widgetId(this)\n"
+               "        if (widgetId == null) {\n"
+               "            context.startActivity(PreferenceActivity.createIntent(context, Smartspace))\n"
+               "        } else {\n"
+               "            WidgetDateTime.showDialog(context.launcher, widgetId)\n"
+               "        }\n")
+          commit("Give At a Glance widgets their own date and time settings", own, date, box)
+
+          # 6. Back up the separate settings files too
+          backup = R / "backup/LawnchairBackup.kt"
+          end = "                PREFS_DATASTORE_FILE_NAME to prefsDataStoreFile(context),\n            )"
+          swap(backup, end + "\n", end + ' + listOf("shortcut_edits", "app_menu_items", "smartspace_widgets").associate {\n'
+               '                "$it.xml" to File(context.cacheDir.parent, "shared_prefs/$it.xml")\n'
+               "            }\n")
+          commit("Include shortcut, menu and widget settings in backups", backup)
+          PY
+          git pull --rebase
+          git push "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:Shortcut-edit
