@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.LauncherApps
 import android.content.pm.LauncherApps.ShortcutQuery
 import android.content.pm.ShortcutInfo
+import android.graphics.drawable.GradientDrawable
 import android.os.UserHandle
 import android.view.Gravity
 import android.view.MotionEvent
@@ -105,6 +106,7 @@ object ShortcutEdits {
         var ready = false
         val arm = Runnable {
             ready = true
+            rememberShapes(row.parent as ViewGroup)
             handle.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
             row.requestDisallowInterceptTouchEvent(true)
             lift(row, true)
@@ -149,12 +151,32 @@ object ShortcutEdits {
         }
     }
 
+    private val shifts = mutableMapOf<View, Float>()
+    private var shapes = emptyList<FloatArray?>()
+
+    private fun rememberShapes(group: ViewGroup) {
+        shifts.clear()
+        shapes = deepRows(group).map { row ->
+            val background = row.background as? GradientDrawable
+            runCatching { background?.cornerRadii?.copyOf() }.getOrNull()
+        }
+    }
+
+    /** Gives each row the corners of the slot it is shown in. */
+    private fun applyShapes(rows: List<DeepShortcutView>) {
+        rows.forEachIndexed { i, row ->
+            val radii = shapes.getOrNull(i) ?: return@forEachIndexed
+            (row.background?.mutate() as? GradientDrawable)?.cornerRadii = radii
+        }
+    }
+
     /** Slides the other rows aside to show where the dragged one will land. */
     private fun makeRoom(row: DeepShortcutView) {
         val rows = deepRows(row.parent as ViewGroup)
         val from = rows.indexOf(row)
         if (from < 0) return
         val to = slotFor(rows, row)
+        applyShapes(rows.toMutableList().apply { add(to.coerceIn(0, rows.lastIndex), removeAt(from)) })
         rows.forEachIndexed { i, other ->
             if (other === row) return@forEachIndexed
             val shift = when {
@@ -163,6 +185,8 @@ object ShortcutEdits {
                 else -> 0
             }
             val bounce = if (GlassDrawable.isLiquidActive()) 2f else 0f
+            // Restarting the animation on every movement would keep the row from arriving.
+            if (shifts.put(other, shift.toFloat()) == shift.toFloat()) return@forEachIndexed
             other.animate().translationY(shift.toFloat()).setDuration(220)
                 .setInterpolator(OvershootInterpolator(bounce)).start()
         }
@@ -214,20 +238,21 @@ object ShortcutEdits {
         row.translationY = 0f
         if (from < 0) return lift(row, false)
         val to = target.coerceIn(0, rows.lastIndex)
-        if (to == from) return settle(row, left - row.top)
+        if (to == from) {
+            applyShapes(rows)
+            return settle(row, left - row.top)
+        }
 
         val slots = rows.map { group.indexOfChild(it) }
         val params = rows.map { it.layoutParams }
-        val backgrounds = rows.map { it.background }
         val moved = rows.toMutableList().apply { add(to, removeAt(from)) }
         moving = true
         group.post { moving = false }
         rows.forEach { group.removeView(it) }
-        rows.forEach { it.background = null }
         moved.forEachIndexed { i, view ->
-            view.background = backgrounds[i]
             group.addView(view, slots[i], params[i])
         }
+        applyShapes(moved)
 
         OneShotPreDrawListener.add(group) { settle(row, left - row.top) }
 
