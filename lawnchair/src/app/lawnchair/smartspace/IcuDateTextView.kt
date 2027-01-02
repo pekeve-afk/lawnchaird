@@ -67,7 +67,11 @@ class IcuDateTextView @JvmOverloads constructor(
         repeatOnAttached {
             val calendarFlow = prefs.smartspaceCalendar.get()
             val optionsFlow = DateTimeOptions.fromPrefs(prefs)
-            combine(calendarFlow, optionsFlow) { calendar, options -> calendar to options }
+            val widgetId = WidgetDateTime.widgetId(this@IcuDateTextView)
+            val widgetFlow = combine(optionsFlow, WidgetDateTime.revision) { global, _ ->
+                if (widgetId == null) global else WidgetDateTime.resolve(context, widgetId, global)
+            }
+            combine(calendarFlow, widgetFlow) { calendar, options -> calendar to options }
                 .subscribeBlocking(this) {
                     calendar = it.first
                     options = it.second

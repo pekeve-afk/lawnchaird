@@ -57,7 +57,12 @@ class SmartspaceViewContainer @JvmOverloads constructor(
         R.drawable.ic_setting,
         StatsLogManager.LauncherEvent.IGNORE,
     ) {
-        context.startActivity(PreferenceActivity.createIntent(context, Smartspace))
+        val widgetId = WidgetDateTime.widgetId(this)
+        if (widgetId == null) {
+            context.startActivity(PreferenceActivity.createIntent(context, Smartspace))
+        } else {
+            WidgetDateTime.showDialog(context.launcher, widgetId)
+        }
         true
     }
 
